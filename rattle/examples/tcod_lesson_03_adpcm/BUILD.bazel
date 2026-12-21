@@ -1,0 +1,7 @@
+# TitanCodec (TCOD) verified lesson crate: tcod_lesson_03_adpcm.
+# Build from the rattle/ folder: bazel build //examples/tcod_lesson_03_adpcm
+# Keep every proof obligation of this crate discharged.
+
+load("//bazel:rules.bzl", "rattle_library")
+
+rattle_library(name = "tcod_lesson_03_adpcm")

@@ -1,0 +1,264 @@
+//! Lesson 2: the 64-byte TM32 container header, its IEEE CRC32 and the O(1) seek table.
+//!
+//! TM32 header layout, all integers Little-Endian:
+//!   [0..4] magic "TM32"   [4..8] total_segs u32   [8..12] total_frames u32
+//!   [12..14] header_size u16 (64)   [14..16] container_flags u16
+//!   [16..18] width u16   [18..20] height u16   [20] fps u8   [21] codec_ver u8
+//!   [22..24] codec_flags u16   [24..26] audio_rate u16   [26] channels u8   [27] bits u8
+//!   [28..32] duration_ms u32   [32..36] poster_time_ms u32
+//!   [36..40] poster_offset u32   [40..44] poster_len u32
+//!   [44..48] ico_offset u32   [48..52] ico_len u32
+//!   [52..56] seg_table_offset u32   [56..60] data_start_offset u32
+//!   [60..64] header_crc32 u32, IEEE CRC32 over bytes [0..60]
+//!
+//! Seek table: at seg_table_offset, total_segs entries of 8 bytes each,
+//! [offset u32 LE][payload_len u32 LE].
+//!
+//! Trust boundary: every offset is widened to u64 before adding, so a hostile
+//! file cannot wrap a 32-bit sum past a bounds check. All functions are total
+//! and allocate nothing.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use get_elem? };
+
+pub const TM32_HEADER_BYTES: usize = 64;
+pub const TM32_SEEK_ENTRY_BYTES: usize = 8;
+
+pub const TIMF_FLAG_POSTER_JPEG: u16 = 1 << 0;
+pub const TIMF_FLAG_WIN_ICO32: u16 = 1 << 1;
+pub const TIMF_FLAG_SEG_TABLE: u16 = 1 << 2;
+pub const TIMF_FLAG_SPEC_DETAILS: u16 = 1 << 3;
+pub const TIMF_FLAG_META_BLOCK: u16 = 1 << 4;
+pub const TIMF_FLAG_MULTI_LANG: u16 = 1 << 5;
+
+#[derive(Clone, Copy)]
+pub struct Tm32Header {
+    pub total_segs: u32,
+    pub total_frames: u32,
+    pub header_size: u16,
+    pub container_flags: u16,
+    pub width: u16,
+    pub height: u16,
+    pub fps: u8,
+    pub codec_version: u8,
+    pub codec_flags: u16,
+    pub audio_sample_rate: u16,
+    pub audio_channels: u8,
+    pub audio_bits_per_sample: u8,
+    pub duration_ms: u32,
+    pub poster_time_ms: u32,
+    pub poster_offset: u32,
+    pub poster_len: u32,
+    pub ico_offset: u32,
+    pub ico_len: u32,
+    pub seg_table_offset: u32,
+    pub data_start_offset: u32,
+    pub header_crc32: u32,
+}
+
+/// One seek table entry: where a segment's length prefix sits, and its payload size.
+#[derive(Clone, Copy)]
+pub struct SeekEntry {
+    pub file_offset: u32,
+    pub payload_len: u32,
+}
+
+/// Why a container header or seek entry was rejected.
+#[derive(Clone, Copy)]
+pub enum Tm32Error {
+    TruncatedContainer,
+    BadMagic,
+    BadHeaderSize,
+    BadCrc32,
+    InvalidLayoutBounds,
+    SegmentOutOfRange,
+}
+
+/// Bitwise IEEE CRC32 (reflected polynomial 0xEDB88320), no lookup table.
+/// Every shift, xor and index is proved: the inner loop runs exactly 8 times
+/// and `i` stays below the slice length.
+pub fn crc32_ieee(data: &[u8]) -> u32
+    ensures check_vector { length data.now ≡ 9 → get_elem? data.now 0 ≡ Some 49 → get_elem? data.now 8 ≡ Some 57 → result ≡ specs.crc32_of_123456789 }
+{
+    let mut crc: u32 = 0xFFFF_FFFF;
+    let mut i: usize = 0;
+    while i < data.len() {
+        crc ^= data[i] as u32;
+        let mut bit: u8 = 0;
+        while bit < 8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc = crc >> 1;
+            }
+            bit += 1;
+        }
+        i += 1;
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+fn read_u16_le(buf: &[u8], off: usize) -> u16
+    requires { off + 2 ≤ length buf.now }
+{
+    (buf[off] as u16) | ((buf[off + 1] as u16) << 8)
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> u32
+    requires { off + 4 ≤ length buf.now }
+{
+    (buf[off] as u32)
+        | ((buf[off + 1] as u32) << 8)
+        | ((buf[off + 2] as u32) << 16)
+        | ((buf[off + 3] as u32) << 24)
+}
+
+fn write_u16_le(out: &mut [u8], off: usize, v: u16)
+    requires { off + 2 ≤ length out.old }
+{
+    out[off] = (v & 0xFF) as u8;
+    out[off + 1] = (v >> 8) as u8;
+}
+
+fn write_u32_le(out: &mut [u8], off: usize, v: u32)
+    requires { off + 4 ≤ length out.old }
+{
+    out[off] = (v & 0xFF) as u8;
+    out[off + 1] = ((v >> 8) & 0xFF) as u8;
+    out[off + 2] = ((v >> 16) & 0xFF) as u8;
+    out[off + 3] = ((v >> 24) & 0xFF) as u8;
+}
+
+/// True when the regions are monotonic and inside `file_len`:
+///   64 <= poster_offset <= poster_end <= ico_offset <= ico_end
+///      <= seg_table_offset <= seg_table_end <= data_start_offset <= file_len
+/// All sums are u64, so none of them can wrap.
+pub fn validate_tm32_layout(h: &Tm32Header, file_len: u64) -> bool
+    ensures { result ≡ specs.valid_layout h.now.poster_offset h.now.poster_len h.now.ico_offset h.now.ico_len h.now.seg_table_offset h.now.total_segs h.now.data_start_offset file_len }
+{
+    let p_off = h.poster_offset as u64;
+    let p_end = p_off + (h.poster_len as u64);
+    let i_off = h.ico_offset as u64;
+    let i_end = i_off + (h.ico_len as u64);
+    let st_off = h.seg_table_offset as u64;
+    let st_end = st_off + (h.total_segs as u64) * 8;
+    let d_off = h.data_start_offset as u64;
+    p_off >= 64
+        && p_end <= i_off
+        && i_end <= st_off
+        && st_end <= d_off
+        && d_off <= file_len
+}
+
+/// Writes the 64-byte header into `out[0..64]` and stamps the CRC32 at [60..64].
+/// Returns the CRC32 that was written. `header_size` is always written as 64.
+pub fn encode_tm32_header(h: &Tm32Header, out: &mut [u8]) -> u32
+    requires { 64 ≤ length out.old }
+    ensures size { length out.new ≡ length out.old }
+    ensures magic { get_elem? out.new 0 ≡ Some 84 }
+{
+    out[0] = 0x54; // 'T'
+    out[1] = 0x4D; // 'M'
+    out[2] = 0x33; // '3'
+    out[3] = 0x32; // '2'
+    write_u32_le(out, 4, h.total_segs);
+    write_u32_le(out, 8, h.total_frames);
+    write_u16_le(out, 12, 64);
+    write_u16_le(out, 14, h.container_flags);
+    write_u16_le(out, 16, h.width);
+    write_u16_le(out, 18, h.height);
+    out[20] = h.fps;
+    out[21] = h.codec_version;
+    write_u16_le(out, 22, h.codec_flags);
+    write_u16_le(out, 24, h.audio_sample_rate);
+    out[26] = h.audio_channels;
+    out[27] = h.audio_bits_per_sample;
+    write_u32_le(out, 28, h.duration_ms);
+    write_u32_le(out, 32, h.poster_time_ms);
+    write_u32_le(out, 36, h.poster_offset);
+    write_u32_le(out, 40, h.poster_len);
+    write_u32_le(out, 44, h.ico_offset);
+    write_u32_le(out, 48, h.ico_len);
+    write_u32_le(out, 52, h.seg_table_offset);
+    write_u32_le(out, 56, h.data_start_offset);
+    let crc = crc32_ieee(&out[0..60]);
+    write_u32_le(out, 60, crc);
+    crc
+}
+
+/// Parses, CRC-checks and layout-checks a TM32 header at the start of `buf`.
+/// `file_len` is the length of the whole container file.
+pub fn decode_tm32_header(buf: &[u8], file_len: u64) -> Result<Tm32Header, Tm32Error>
+    ensures ok_len { (h : _) → result ≡ Ok h → 64 ≤ length buf.now }
+    ensures ok_size { (h : _) → result ≡ Ok h → h.header_size ≡ 64 }
+    ensures short { length buf.now < 64 → (h : _) → result ≢ Ok h }
+{
+    if buf.len() < TM32_HEADER_BYTES {
+        return Err(Tm32Error::TruncatedContainer);
+    }
+    if buf[0] != 0x54 || buf[1] != 0x4D || buf[2] != 0x33 || buf[3] != 0x32 {
+        return Err(Tm32Error::BadMagic);
+    }
+    let header_size = read_u16_le(buf, 12);
+    if header_size != 64 {
+        return Err(Tm32Error::BadHeaderSize);
+    }
+    let stored_crc = read_u32_le(buf, 60);
+    let calc_crc = crc32_ieee(&buf[0..60]);
+    if stored_crc != calc_crc {
+        return Err(Tm32Error::BadCrc32);
+    }
+    let hdr = Tm32Header {
+        total_segs: read_u32_le(buf, 4),
+        total_frames: read_u32_le(buf, 8),
+        header_size,
+        container_flags: read_u16_le(buf, 14),
+        width: read_u16_le(buf, 16),
+        height: read_u16_le(buf, 18),
+        fps: buf[20],
+        codec_version: buf[21],
+        codec_flags: read_u16_le(buf, 22),
+        audio_sample_rate: read_u16_le(buf, 24),
+        audio_channels: buf[26],
+        audio_bits_per_sample: buf[27],
+        duration_ms: read_u32_le(buf, 28),
+        poster_time_ms: read_u32_le(buf, 32),
+        poster_offset: read_u32_le(buf, 36),
+        poster_len: read_u32_le(buf, 40),
+        ico_offset: read_u32_le(buf, 44),
+        ico_len: read_u32_le(buf, 48),
+        seg_table_offset: read_u32_le(buf, 52),
+        data_start_offset: read_u32_le(buf, 56),
+        header_crc32: stored_crc,
+    };
+    if !validate_tm32_layout(&hdr, file_len) {
+        return Err(Tm32Error::InvalidLayoutBounds);
+    }
+    Ok(hdr)
+}
+
+/// Reads seek entry `seg_idx` in constant time. The entry's 8 bytes are proved
+/// to lie inside `file_buf` before they are read, using u64 arithmetic.
+pub fn read_seek_entry_o1(
+    file_buf: &[u8],
+    hdr: &Tm32Header,
+    seg_idx: u32,
+) -> Result<SeekEntry, Tm32Error>
+    ensures range { (e : _) → result ≡ Ok e → seg_idx < hdr.now.total_segs }
+    ensures inside { (e : _) → result ≡ Ok e → (hdr.now.seg_table_offset as u64) + (seg_idx as u64) * 8 + 8 ≤ length file_buf.now }
+{
+    if seg_idx >= hdr.total_segs {
+        return Err(Tm32Error::SegmentOutOfRange);
+    }
+    let entry_off = (hdr.seg_table_offset as u64) + (seg_idx as u64) * 8;
+    if entry_off + 8 > file_buf.len() as u64 {
+        return Err(Tm32Error::TruncatedContainer);
+    }
+    let off = entry_off as usize;
+    Ok(SeekEntry {
+        file_offset: read_u32_le(file_buf, off),
+        payload_len: read_u32_le(file_buf, off + 4),
+    })
+}

@@ -1,0 +1,124 @@
+-- TitanCodec (TCOD v3.2, TM32, TADP) constants and helpers shared by all 12 puzzles.
+-- Every helper is an `abbrev`, so omega, grind and refl can see straight through it.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from std.Path use refl, ◌≡◌
+
+-- Frame geometry at LOD 0: 640x352 pixels, 32x32 tiles, a 20 by 11 grid.
+abbrev pub TCOD_FRAME_W : ℕ
+TCOD_FRAME_W = 640
+
+abbrev pub TCOD_FRAME_H : ℕ
+TCOD_FRAME_H = 352
+
+abbrev pub TCOD_TILE_SIZE : ℕ
+TCOD_TILE_SIZE = 32
+
+abbrev pub TCOD_GRID_COLS : ℕ
+TCOD_GRID_COLS = 20
+
+abbrev pub TCOD_GRID_ROWS : ℕ
+TCOD_GRID_ROWS = 11
+
+abbrev pub TCOD_TOTAL_TILES : ℕ
+TCOD_TOTAL_TILES = TCOD_GRID_COLS * TCOD_GRID_ROWS
+
+-- Little-Endian decoding of 2 and 4 bytes.
+abbrev pub u16_le : ℕ → ℕ → ℕ
+u16_le b0 b1 = b0 + b1 * 256
+
+abbrev pub u32_le : ℕ → ℕ → ℕ → ℕ → ℕ
+u32_le b0 b1 b2 b3 = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+
+-- Bits 12..13 of the TCOD flags word hold the LOD tier.
+abbrev pub lod_tier : ℕ → ℕ
+lod_tier flags = (flags / 4096) % 4
+
+-- Tile edge in pixels at LOD 0..3: 32 / 2 ^ lod, that is 32, 16, 8, 4.
+abbrev pub tile_size : ℕ → ℕ
+tile_size lod = TCOD_TILE_SIZE / 2 ^ lod
+
+abbrev pub frame_width : ℕ → ℕ
+frame_width lod = TCOD_GRID_COLS * tile_size lod
+
+abbrev pub frame_height : ℕ → ℕ
+frame_height lod = TCOD_GRID_ROWS * tile_size lod
+
+-- IMA-ADPCM step index clamp: the step table has 89 entries, indices 0..88.
+abbrev pub clamp_step_index : ℕ → ℕ
+clamp_step_index s = min s 88
+
+-- Q6.1 half-pel bilinear averages, rounded to nearest.
+abbrev pub interp2_halfpel : ℕ → ℕ → ℕ
+interp2_halfpel a b = (a + b + 1) / 2
+
+abbrev pub interp4_halfpel : ℕ → ℕ → ℕ → ℕ → ℕ
+interp4_halfpel y00 y10 y01 y11 = (y00 + y10 + y01 + y11 + 2) / 4
+
+-- ============================================================================
+-- TIER 1: BEGINNER TCOD PUZZLES (replace ?p1 .. ?p4 with working proofs)
+-- ============================================================================
+
+-- Puzzle 1: a 20x11 TCOD frame contains exactly 220 tiles.
+pub puzzle_01_total_tiles : TCOD_GRID_COLS * TCOD_GRID_ROWS ≡ 220
+puzzle_01_total_tiles = ?p1
+
+-- Puzzle 2: every TCOD tile index fits inside a single u8 byte (< 256).
+pub puzzle_02_tile_fits_u8 : TCOD_TOTAL_TILES < 256
+puzzle_02_tile_fits_u8 = ?p2
+
+-- Puzzle 3: LOD 0 frame dimensions are exactly 640x352.
+pub puzzle_03_lod0_dims : (frame_width 0 ≡ 640) × (frame_height 0 ≡ 352)
+puzzle_03_lod0_dims = ?p3
+
+-- Puzzle 4: extracting LOD bits 12..13 from ANY flag word yields at most 3.
+pub puzzle_04_lod_tier_bound : (flags : ℕ) → lod_tier flags ≤ 3
+puzzle_04_lod_tier_bound flags = ?p4
+
+-- ============================================================================
+-- TIER 2: INTERMEDIATE TCOD CODEC PROOFS (replace ?p5 .. ?p8)
+-- ============================================================================
+
+-- Puzzle 5: Little-Endian u16 encode/decode round trip (seg_idx, total_segs, flags).
+pub puzzle_05_u16_le_roundtrip : (x : ℕ) → x < 65536 → u16_le (x % 256) (x / 256) ≡ x
+puzzle_05_u16_le_roundtrip x hx = ?p5
+
+-- Puzzle 6: Little-Endian u32 encode/decode round trip (adpcm_len, CRC32, TM32 offsets).
+pub puzzle_06_u32_le_roundtrip :
+  (x : ℕ) → x < 4294967296 →
+  u32_le (x % 256) ((x / 256) % 256) ((x / 65536) % 256) ((x / 16777216) % 256) ≡ x
+puzzle_06_u32_le_roundtrip x hx = ?p6
+
+-- Puzzle 7: the IMA-ADPCM step index clamp keeps imaStepTable[89] in bounds.
+pub puzzle_07_adpcm_step_safe : (raw : ℕ) → clamp_step_index raw ≤ 88
+puzzle_07_adpcm_step_safe raw = ?p7
+
+-- Puzzle 8: every valid LOD tier (0..3) has a tile size in 4..32, never 0.
+pub puzzle_08_tile_size_safe : (lod : ℕ) → lod ≤ 3 → (4 ≤ tile_size lod) × (tile_size lod ≤ 32)
+puzzle_08_tile_size_safe lod hlod = ?p8
+
+-- ============================================================================
+-- TIER 3: BOSS-LEVEL TCOD INVARIANTS (replace ?p9 .. ?p12)
+-- ============================================================================
+
+-- Puzzle 9: a horizontal or vertical Q6.1 half-pel blend of two bytes is a byte.
+pub puzzle_09_halfpel_2tap_safe : (a b : ℕ) → a ≤ 255 → b ≤ 255 → interp2_halfpel a b ≤ 255
+puzzle_09_halfpel_2tap_safe a b ha hb = ?p9
+
+-- Puzzle 10: a diagonal 4-tap Q6.1 half-pel blend of four bytes is a byte.
+pub puzzle_10_halfpel_4tap_safe :
+  (y00 y10 y01 y11 : ℕ) →
+  y00 ≤ 255 → y10 ≤ 255 → y01 ≤ 255 → y11 ≤ 255 →
+  interp4_halfpel y00 y10 y01 y11 ≤ 255
+puzzle_10_halfpel_4tap_safe y00 y10 y01 y11 h00 h10 h01 h11 = ?p10
+
+-- Puzzle 11: the 4 horizontal slice bands [0..3) [3..6) [6..9) [9..11) cover all 11 tile rows.
+pub puzzle_11_four_bands_exact : (3 - 0) + (6 - 3) + (9 - 6) + (11 - 9) ≡ TCOD_GRID_ROWS
+puzzle_11_four_bands_exact = ?p11
+
+-- Puzzle 12: TM32 seek entry i < total_segs ends at or before the end of the seek table.
+pub puzzle_12_tm32_seek_bounds :
+  (seg_table_off total_segs i : ℕ) →
+  i < total_segs →
+  seg_table_off + i * 8 + 8 ≤ seg_table_off + total_segs * 8
+puzzle_12_tm32_seek_bounds seg_table_off total_segs i hi = ?p12

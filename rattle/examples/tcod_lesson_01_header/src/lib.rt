@@ -1,0 +1,207 @@
+//! Lesson 1: the 16-byte TCOD v3.1 segment header.
+//!
+//! Wire layout, all integers Little-Endian:
+//!   [0..4]   magic "TCOD"      [4]      version 0x31     [5]     fps (> 0)
+//!   [6..8]   seg_idx u16      [8..10]  total_segs u16   [10..12] flags u16
+//!   [12..16] adpcm_len u32 (bytes of the trailing "TADP" audio block, 0 if none)
+//!
+//! Trust boundary: `buf` and `out` are caller-owned. Every function is total,
+//! allocates nothing, and reads or writes a byte only after its bound is proved.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use get_elem? };
+
+pub const TCOD_MAGIC_0: u8 = 0x54; // 'T'
+pub const TCOD_MAGIC_1: u8 = 0x43; // 'C'
+pub const TCOD_MAGIC_2: u8 = 0x4F; // 'O'
+pub const TCOD_MAGIC_3: u8 = 0x44; // 'D'
+pub const TCOD_VERSION_V31: u8 = 0x31;
+pub const TCOD_HEADER_BYTES: usize = 16;
+
+// Capability flags, bits 0..15 of the flags word.
+pub const TCOD_FLAG_KEYFRAME: u16 = 1 << 0;
+pub const TCOD_FLAG_HAS_MV: u16 = 1 << 1;
+pub const TCOD_FLAG_RESIDUAL: u16 = 1 << 2;
+pub const TCOD_FLAG_CRC32: u16 = 1 << 3;
+pub const TCOD_FLAG_ADPCM: u16 = 1 << 4;
+pub const TCOD_FLAG_LEARNED_REFINE: u16 = 1 << 5;
+pub const TCOD_FLAG_FILM_GRAIN: u16 = 1 << 6;
+pub const TCOD_FLAG_HIERARCHICAL: u16 = 1 << 7;
+pub const TCOD_FLAG_HDR10_PQ: u16 = 1 << 8;
+pub const TCOD_FLAG_LOW_LATENCY: u16 = 1 << 9;
+pub const TCOD_FLAG_SLICED_4: u16 = 1 << 10;
+pub const TCOD_FLAG_HALF_PEL_MV: u16 = 1 << 11;
+pub const TCOD_FLAG_LOD_SHIFT: u16 = 12;
+pub const TCOD_FLAG_LOD_MASK: u16 = 0x3000;
+pub const TCOD_FLAG_ALPHA_PLUS: u16 = 1 << 14;
+pub const TCOD_FLAG_CUEPOINTS: u16 = 1 << 15;
+
+#[derive(Clone, Copy)]
+pub struct TcodHeader {
+    pub version: u8,
+    pub fps: u8,
+    pub seg_idx: u16,
+    pub total_segs: u16,
+    pub flags: u16,
+    pub adpcm_len: u32,
+}
+
+/// Why a byte slice is not a valid TCOD header.
+#[derive(Clone, Copy)]
+pub enum TcodError {
+    TruncatedHeader,
+    BadMagic,
+    UnsupportedVersion,
+    ZeroFps,
+}
+
+/// LOD tier from bits 12..13 of the flags word: 0, 1, 2 or 3.
+pub fn lod_tier(flags: u16) -> u8
+    ensures { result ≤ 3 }
+    ensures spec { result ≡ (flags / 4096) % 4 }
+{
+    ((flags >> 12) & 0x03) as u8
+}
+
+/// Tile edge in pixels at LOD `lod`: 32, 16, 8 or 4.
+pub fn tile_size_for_lod(lod: u8) -> u8
+    requires { lod ≤ 3 }
+    ensures { 4 ≤ result }
+    ensures fits { result ≤ 32 }
+    ensures spec { result ≡ 32 / 2 ^ lod }
+{
+    32u8 >> (lod as u64)
+}
+
+/// Frame width in pixels at LOD `lod`: 640, 320, 160 or 80.
+pub fn frame_width_for_lod(lod: u8) -> u16
+    requires { lod ≤ 3 }
+    ensures { result ≡ 640 / 2 ^ lod }
+{
+    640u16 >> (lod as u64)
+}
+
+/// Frame height in pixels at LOD `lod`: 352, 176, 88 or 44.
+pub fn frame_height_for_lod(lod: u8) -> u16
+    requires { lod ≤ 3 }
+    ensures { result ≡ 352 / 2 ^ lod }
+{
+    352u16 >> (lod as u64)
+}
+
+/// Reads a Little-Endian u16 at `off`. The caller proves the two bytes exist.
+fn read_u16_le(buf: &[u8], off: usize) -> u16
+    requires { off + 2 ≤ length buf.now }
+    ensures { (b0 : ℕ) → (b1 : ℕ) → get_elem? buf.now off ≡ Some b0 → get_elem? buf.now (off + 1) ≡ Some b1 → result ≡ b0 + b1 * 256 }
+{
+    (buf[off] as u16) | ((buf[off + 1] as u16) << 8)
+}
+
+/// Reads a Little-Endian u32 at `off`. The caller proves the four bytes exist.
+fn read_u32_le(buf: &[u8], off: usize) -> u32
+    requires { off + 4 ≤ length buf.now }
+    ensures { (b0 : ℕ) → (b1 : ℕ) → (b2 : ℕ) → (b3 : ℕ) → get_elem? buf.now off ≡ Some b0 → get_elem? buf.now (off + 1) ≡ Some b1 → get_elem? buf.now (off + 2) ≡ Some b2 → get_elem? buf.now (off + 3) ≡ Some b3 → result ≡ b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 }
+{
+    (buf[off] as u32)
+        | ((buf[off + 1] as u32) << 8)
+        | ((buf[off + 2] as u32) << 16)
+        | ((buf[off + 3] as u32) << 24)
+}
+
+/// Writes `hdr` as 16 Little-Endian bytes at the start of `out`.
+pub fn encode_tcod_header(hdr: &TcodHeader, out: &mut [u8])
+    requires { 16 ≤ length out.old }
+    ensures size { length out.new ≡ length out.old }
+    ensures magic { get_elem? out.new 0 ≡ Some 84 }
+    ensures magic1 { get_elem? out.new 1 ≡ Some 67 }
+    ensures magic2 { get_elem? out.new 2 ≡ Some 79 }
+    ensures magic3 { get_elem? out.new 3 ≡ Some 68 }
+    ensures version { get_elem? out.new 4 ≡ Some hdr.now.version }
+    ensures fps { get_elem? out.new 5 ≡ Some hdr.now.fps }
+    ensures seg_lo { get_elem? out.new 6 ≡ Some (hdr.now.seg_idx % 256) }
+    ensures seg_hi { get_elem? out.new 7 ≡ Some (hdr.now.seg_idx / 256) }
+    ensures total_lo { get_elem? out.new 8 ≡ Some (hdr.now.total_segs % 256) }
+    ensures total_hi { get_elem? out.new 9 ≡ Some (hdr.now.total_segs / 256) }
+    ensures flags_lo { get_elem? out.new 10 ≡ Some (hdr.now.flags % 256) }
+    ensures flags_hi { get_elem? out.new 11 ≡ Some (hdr.now.flags / 256) }
+    ensures adpcm_0 { get_elem? out.new 12 ≡ Some (hdr.now.adpcm_len % 256) }
+    ensures adpcm_1 { get_elem? out.new 13 ≡ Some ((hdr.now.adpcm_len / 256) % 256) }
+    ensures adpcm_2 { get_elem? out.new 14 ≡ Some ((hdr.now.adpcm_len / 65536) % 256) }
+    ensures adpcm_3 { get_elem? out.new 15 ≡ Some (hdr.now.adpcm_len / 16777216) }
+{
+    out[0] = TCOD_MAGIC_0;
+    out[1] = TCOD_MAGIC_1;
+    out[2] = TCOD_MAGIC_2;
+    out[3] = TCOD_MAGIC_3;
+    out[4] = hdr.version;
+    out[5] = hdr.fps;
+    out[6] = (hdr.seg_idx & 0xFF) as u8;
+    out[7] = (hdr.seg_idx >> 8) as u8;
+    out[8] = (hdr.total_segs & 0xFF) as u8;
+    out[9] = (hdr.total_segs >> 8) as u8;
+    out[10] = (hdr.flags & 0xFF) as u8;
+    out[11] = (hdr.flags >> 8) as u8;
+    out[12] = (hdr.adpcm_len & 0xFF) as u8;
+    out[13] = ((hdr.adpcm_len >> 8) & 0xFF) as u8;
+    out[14] = ((hdr.adpcm_len >> 16) & 0xFF) as u8;
+    out[15] = ((hdr.adpcm_len >> 24) & 0xFF) as u8;
+}
+
+/// Parses a TCOD header from the start of `buf`. Rejects short input, a wrong
+/// magic, a version other than 0x31 and fps 0. Never reads past the slice.
+pub fn decode_tcod_header(buf: &[u8]) -> Result<TcodHeader, TcodError>
+    ensures ok_len { (h : _) → result ≡ Ok h → 16 ≤ length buf.now }
+    ensures ok_version { (h : _) → result ≡ Ok h → h.version ≡ 49 }
+    ensures ok_fps { (h : _) → result ≡ Ok h → 0 < h.fps }
+{
+    if buf.len() < TCOD_HEADER_BYTES {
+        return Err(TcodError::TruncatedHeader);
+    }
+    if buf[0] != TCOD_MAGIC_0
+        || buf[1] != TCOD_MAGIC_1
+        || buf[2] != TCOD_MAGIC_2
+        || buf[3] != TCOD_MAGIC_3
+    {
+        return Err(TcodError::BadMagic);
+    }
+    let version = buf[4];
+    if version != TCOD_VERSION_V31 {
+        return Err(TcodError::UnsupportedVersion);
+    }
+    let fps = buf[5];
+    if fps == 0 {
+        return Err(TcodError::ZeroFps);
+    }
+    Ok(TcodHeader {
+        version,
+        fps,
+        seg_idx: read_u16_le(buf, 6),
+        total_segs: read_u16_le(buf, 8),
+        flags: read_u16_le(buf, 10),
+        adpcm_len: read_u32_le(buf, 12),
+    })
+}
+
+/// Encodes `hdr` into `scratch`, decodes it again, and reports whether every
+/// field came back unchanged. `hdr` must be a valid header.
+pub fn roundtrip_check(hdr: &TcodHeader, scratch: &mut [u8]) -> bool
+    requires { 16 ≤ length scratch.old }
+    requires valid_version { hdr.now.version ≡ 49 }
+    requires valid_fps { 0 < hdr.now.fps }
+    ensures { result ≡ true }
+{
+    encode_tcod_header(hdr, scratch);
+    match decode_tcod_header(scratch) {
+        Ok(d) => {
+            d.version == hdr.version
+                && d.fps == hdr.fps
+                && d.seg_idx == hdr.seg_idx
+                && d.total_segs == hdr.total_segs
+                && d.flags == hdr.flags
+                && d.adpcm_len == hdr.adpcm_len
+        }
+        Err(_) => false,
+    }
+}

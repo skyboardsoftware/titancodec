@@ -1,0 +1,300 @@
+//! Lesson 3: 16 kHz mono 4-bit IMA-ADPCM audio in the "TADP" block.
+//!
+//! Clean TADP v1.1 header, 12 bytes, all integers Little-Endian:
+//!   [0..4] magic "TADP"   [4..6] sample_rate u16   [6..8] num_samples u16
+//!   [8] stem_count u8 (1..4)   [9] 0x80 | step_index (0..88)
+//!   [10..12] predictor i16   [12..] packed nibbles, (num_samples + 1) / 2 bytes,
+//!   even samples in the low nibble, odd samples in the high nibble.
+//!
+//! The older Go writer stored num_samples as a u32 at [6..10] and then wrote
+//! stem_count over byte 8. This layout gives num_samples its own two bytes.
+//!
+//! State invariant: step_index <= 88, so every table lookup is in bounds.
+//! All functions are total, allocate nothing, and work on caller-owned slices.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use get_elem? };
+
+pub const TADP_HEADER_BYTES: usize = 12;
+pub const TADP_SAMPLE_RATE: u16 = 16000;
+pub const IMA_STEP_MAX_INDEX: u8 = 88;
+
+pub const IMA_INDEX_TABLE: [i8; 16] = [
+    -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8,
+];
+
+pub const IMA_STEP_TABLE: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+/// Encoder or decoder state carried from one sample to the next, and from one
+/// 1-second segment to the next. Invariant: step_index <= 88.
+#[derive(Clone, Copy)]
+pub struct AdpcmState {
+    pub predictor: i16,
+    pub step_index: u8,
+}
+
+#[derive(Clone, Copy)]
+pub struct TadpHeader {
+    pub sample_rate: u16,
+    pub num_samples: u16,
+    pub stem_count: u8,
+    pub initial_state: AdpcmState,
+}
+
+/// Why a TADP block was rejected.
+#[derive(Clone, Copy)]
+pub enum TadpError {
+    TruncatedHeader,
+    BadMagic,
+    BadStepIndex,
+    BadStemCount,
+    TruncatedPayload,
+    OutputTooSmall,
+}
+
+/// Clamps to the i16 range.
+pub fn clamp_i16(v: i32) -> i16
+{
+    if v > 32767 {
+        32767
+    } else if v < -32768 {
+        -32768
+    } else {
+        v as i16
+    }
+}
+
+/// Clamps a step index to 0..=88.
+pub fn clamp_step_index(v: i32) -> u8
+    ensures { result ≤ 88 }
+{
+    if v < 0 {
+        0
+    } else if v > 88 {
+        88
+    } else {
+        v as u8
+    }
+}
+
+/// Encodes one PCM16 sample as a 4-bit nibble and advances the state.
+pub fn encode_adpcm_nibble(sample: i16, state: &AdpcmState) -> (u8, AdpcmState)
+    requires { state.now.step_index ≤ 88 }
+    ensures nibble { result.0 ≤ 15 }
+    ensures step { result.1.step_index ≤ 88 }
+{
+    let step = IMA_STEP_TABLE[state.step_index as usize];
+    let mut diff: i32 = (sample as i32) - (state.predictor as i32);
+    let mut nibble: u8 = 0;
+    if diff < 0 {
+        nibble = 8;
+        diff = -diff;
+    }
+    let mut vpdiff: i32 = step >> 3;
+    if diff >= step {
+        nibble |= 4;
+        diff -= step;
+        vpdiff += step;
+    }
+    if diff >= (step >> 1) {
+        nibble |= 2;
+        diff -= step >> 1;
+        vpdiff += step >> 1;
+    }
+    if diff >= (step >> 2) {
+        nibble |= 1;
+        vpdiff += step >> 2;
+    }
+    let raw_pred: i32 = if (nibble & 8) != 0 {
+        (state.predictor as i32) - vpdiff
+    } else {
+        (state.predictor as i32) + vpdiff
+    };
+    let next_pred = clamp_i16(raw_pred);
+    let next_step = clamp_step_index(
+        (state.step_index as i32) + (IMA_INDEX_TABLE[(nibble & 0x0F) as usize] as i32),
+    );
+    (nibble, AdpcmState { predictor: next_pred, step_index: next_step })
+}
+
+/// Decodes one 4-bit nibble to the reconstructed PCM16 sample and advances the state.
+/// The encoder applies the same reconstruction, so both sides stay in lock step.
+pub fn decode_adpcm_nibble(nibble: u8, state: &AdpcmState) -> (i16, AdpcmState)
+    requires { nibble ≤ 15 }
+    requires step { state.now.step_index ≤ 88 }
+    ensures { result.1.step_index ≤ 88 }
+{
+    let step = IMA_STEP_TABLE[state.step_index as usize];
+    let mut vpdiff: i32 = step >> 3;
+    if (nibble & 4) != 0 {
+        vpdiff += step;
+    }
+    if (nibble & 2) != 0 {
+        vpdiff += step >> 1;
+    }
+    if (nibble & 1) != 0 {
+        vpdiff += step >> 2;
+    }
+    let raw_pred: i32 = if (nibble & 8) != 0 {
+        (state.predictor as i32) - vpdiff
+    } else {
+        (state.predictor as i32) + vpdiff
+    };
+    let next_pred = clamp_i16(raw_pred);
+    let next_step = clamp_step_index(
+        (state.step_index as i32) + (IMA_INDEX_TABLE[(nibble & 0x0F) as usize] as i32),
+    );
+    (next_pred, AdpcmState { predictor: next_pred, step_index: next_step })
+}
+
+/// Packed nibble bytes for `num_samples` samples.
+pub fn packed_nibble_bytes(num_samples: usize) -> usize
+    ensures { result ≡ (num_samples + 1) / 2 }
+{
+    num_samples / 2 + num_samples % 2
+}
+
+/// Writes the 12-byte TADP v1.1 header at the start of `out`.
+pub fn encode_tadp_header(hdr: &TadpHeader, out: &mut [u8])
+    requires { 12 ≤ length out.old }
+    requires step { hdr.now.initial_state.step_index ≤ 88 }
+    ensures size { length out.new ≡ length out.old }
+    ensures samples_lo { get_elem? out.new 6 ≡ Some (hdr.now.num_samples % 256) }
+    ensures samples_hi { get_elem? out.new 7 ≡ Some (hdr.now.num_samples / 256) }
+    ensures stems { get_elem? out.new 8 ≡ Some hdr.now.stem_count }
+{
+    out[0] = 0x54; // 'T'
+    out[1] = 0x41; // 'A'
+    out[2] = 0x44; // 'D'
+    out[3] = 0x50; // 'P'
+    out[4] = (hdr.sample_rate & 0xFF) as u8;
+    out[5] = (hdr.sample_rate >> 8) as u8;
+    out[6] = (hdr.num_samples & 0xFF) as u8;
+    out[7] = (hdr.num_samples >> 8) as u8;
+    out[8] = hdr.stem_count;
+    out[9] = 0x80 | (hdr.initial_state.step_index & 0x7F);
+    let p = hdr.initial_state.predictor as u16;
+    out[10] = (p & 0xFF) as u8;
+    out[11] = (p >> 8) as u8;
+}
+
+/// Parses a TADP v1.1 header at the start of `buf`.
+pub fn decode_tadp_header(buf: &[u8]) -> Result<TadpHeader, TadpError>
+    ensures ok_len { (h : _) → result ≡ Ok h → 12 ≤ length buf.now }
+    ensures ok_step { (h : _) → result ≡ Ok h → h.initial_state.step_index ≤ 88 }
+    ensures ok_stems { (h : _) → result ≡ Ok h → 1 ≤ h.stem_count }
+{
+    if buf.len() < TADP_HEADER_BYTES {
+        return Err(TadpError::TruncatedHeader);
+    }
+    if buf[0] != 0x54 || buf[1] != 0x41 || buf[2] != 0x44 || buf[3] != 0x50 {
+        return Err(TadpError::BadMagic);
+    }
+    let step_index = buf[9] & 0x7F;
+    if step_index > IMA_STEP_MAX_INDEX {
+        return Err(TadpError::BadStepIndex);
+    }
+    let stem_count = buf[8];
+    if stem_count == 0 || stem_count > 4 {
+        return Err(TadpError::BadStemCount);
+    }
+    let predictor = ((buf[10] as u16) | ((buf[11] as u16) << 8)) as i16;
+    Ok(TadpHeader {
+        sample_rate: (buf[4] as u16) | ((buf[5] as u16) << 8),
+        num_samples: (buf[6] as u16) | ((buf[7] as u16) << 8),
+        stem_count,
+        initial_state: AdpcmState { predictor, step_index },
+    })
+}
+
+/// Encodes `count` samples from `pcm` into a whole TADP block in `out`.
+/// Returns the block length, or an error if a buffer is too small.
+pub fn encode_tadp_block(
+    pcm: &[i16],
+    count: usize,
+    stem_count: u8,
+    state: &AdpcmState,
+    out: &mut [u8],
+) -> Result<usize, TadpError>
+    requires { count ≤ length pcm.now }
+    requires samples { count ≤ 65535 }
+    requires step { state.now.step_index ≤ 88 }
+    ensures ok_size { (n : ℕ) → result ≡ Ok n → n ≡ 12 + (count + 1) / 2 }
+    ensures ok_fits { (n : ℕ) → result ≡ Ok n → n ≤ length out.old }
+{
+    let packed = packed_nibble_bytes(count);
+    if pcm.len() < count {
+        return Err(TadpError::TruncatedPayload);
+    }
+    if out.len() < TADP_HEADER_BYTES + packed {
+        return Err(TadpError::OutputTooSmall);
+    }
+    let hdr = TadpHeader {
+        sample_rate: TADP_SAMPLE_RATE,
+        num_samples: count as u16,
+        stem_count,
+        initial_state: *state,
+    };
+    encode_tadp_header(&hdr, out);
+    let mut s = *state;
+    let mut i: usize = 0;
+    while i < packed {
+        out[TADP_HEADER_BYTES + i] = 0;
+        i += 1;
+    }
+    i = 0;
+    while i < count {
+        let (nibble, next) = encode_adpcm_nibble(pcm[i], &s);
+        s = next;
+        let at = TADP_HEADER_BYTES + i / 2;
+        if i % 2 == 0 {
+            out[at] = nibble & 0x0F;
+        } else {
+            out[at] |= (nibble & 0x0F) << 4;
+        }
+        i += 1;
+    }
+    Ok(TADP_HEADER_BYTES + packed)
+}
+
+/// Decodes a whole TADP block in `buf` into `pcm`, writing `num_samples` samples.
+/// Returns the carry state for the next segment.
+pub fn decode_tadp_block(buf: &[u8], pcm: &mut [i16]) -> Result<AdpcmState, TadpError>
+    ensures step { (s : _) → result ≡ Ok s → s.step_index ≤ 88 }
+{
+    let hdr = match decode_tadp_header(buf) {
+        Ok(h) => h,
+        Err(e) => return Err(e),
+    };
+    let count = hdr.num_samples as usize;
+    let packed = packed_nibble_bytes(count);
+    if buf.len() < TADP_HEADER_BYTES + packed {
+        return Err(TadpError::TruncatedPayload);
+    }
+    if pcm.len() < count {
+        return Err(TadpError::OutputTooSmall);
+    }
+    let mut s = hdr.initial_state;
+    let mut i: usize = 0;
+    while i < count {
+        let byte = buf[TADP_HEADER_BYTES + i / 2];
+        let nibble = if i % 2 == 0 { byte & 0x0F } else { byte >> 4 };
+        let (sample, next) = decode_adpcm_nibble(nibble, &s);
+        s = next;
+        pcm[i] = sample;
+        i += 1;
+    }
+    Ok(s)
+}

@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Go
+*.exe
+*.test
+*.out
+rattle/examples/tcod_go_parity/tcod_go_parity
+
+# Rust / Cargo
+target/
+antt/target/
+**/*.rs.bk
+
+# Bazel
+bazel-*
+.bazelrc.user
+
+# AnTT cache and build output
+.antt-cache/
+*.oantt
+*.iantt
+
+# VS Code
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.code-workspace
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Linux and macOS temp files
+*~
+.directory
+.DS_Store
+
+# Local learning ledger
+tools/tcod/.tcod_progress.json

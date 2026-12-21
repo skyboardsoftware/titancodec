@@ -1,0 +1,171 @@
+//! Lesson 4: the 20x11 tile grid, the 4-byte TileRecord, Q6.1 half-pel sampling
+//! and the +128 biased temporal residual.
+//!
+//! Frame: 640x352 pixels, 32x32 tiles, 20 columns by 11 rows = 220 tiles.
+//! TileRecord, 4 bytes:
+//!   [0] tile_idx u8 (0..219)        [1] mv_x_half i8, Q6.1 half-pel units
+//!   [2] mv_y_half i8, Q6.1 units   [3] mode: low 2 bits base mode
+//!       (0 Skip, 1 Residual, 2 Absolute, 3 Split4x16), high 4 bits quadrant mask
+//!
+//! All functions are total, allocate nothing, and index only after bounds are proved.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use get_elem? };
+
+pub const TCOD_FRAME_W: usize = 640;
+pub const TCOD_FRAME_H: usize = 352;
+pub const TCOD_TILE_SIZE: usize = 32;
+pub const TCOD_GRID_COLS: usize = 20;
+pub const TCOD_GRID_ROWS: usize = 11;
+pub const TCOD_TOTAL_TILES: usize = 220;
+
+pub const TCOD_MODE_SKIP: u8 = 0;
+pub const TCOD_MODE_RESIDUAL: u8 = 1;
+pub const TCOD_MODE_ABSOLUTE: u8 = 2;
+pub const TCOD_MODE_SPLIT_4X16: u8 = 3;
+
+#[derive(Clone, Copy)]
+pub struct TileRecord {
+    pub tile_idx: u8,
+    pub mv_x_half: i8,
+    pub mv_y_half: i8,
+    pub mode: u8,
+}
+
+/// Clamps to the u8 range.
+pub fn clamp_u8(v: i32) -> u8
+    ensures { result ≤ 255 }
+{
+    if v < 0 {
+        0
+    } else if v > 255 {
+        255
+    } else {
+        v as u8
+    }
+}
+
+/// Column of tile `idx` in the 20-wide grid.
+pub fn tile_col(idx: u8) -> usize
+    requires { idx < 220 }
+    ensures { result < 20 }
+{
+    (idx as usize) % TCOD_GRID_COLS
+}
+
+/// Row of tile `idx` in the 11-tall grid.
+pub fn tile_row(idx: u8) -> usize
+    requires { idx < 220 }
+    ensures { result < 11 }
+{
+    (idx as usize) / TCOD_GRID_COLS
+}
+
+/// Left pixel of tile `idx`.
+pub fn tile_x0(idx: u8) -> usize
+    requires { idx < 220 }
+    ensures { result + 32 ≤ 640 }
+{
+    tile_col(idx) * TCOD_TILE_SIZE
+}
+
+/// Top pixel of tile `idx`.
+pub fn tile_y0(idx: u8) -> usize
+    requires { idx < 220 }
+    ensures { result + 32 ≤ 352 }
+{
+    tile_row(idx) * TCOD_TILE_SIZE
+}
+
+/// Byte offset of pixel (x, y) in a 640-wide luma plane.
+pub fn luma_offset(x: usize, y: usize) -> usize
+    requires { x < 640 }
+    requires rows { y < 352 }
+    ensures { result < 225280 }
+    ensures spec { result ≡ y * 640 + x }
+{
+    y * TCOD_FRAME_W + x
+}
+
+/// 2-tap half-pel average (a + b + 1) / 2, rounded to nearest.
+pub fn interp2_halfpel(a: u8, b: u8) -> u8
+    ensures { result ≡ (a + b + 1) / 2 }
+{
+    (((a as u16) + (b as u16) + 1) >> 1) as u8
+}
+
+/// 4-tap diagonal half-pel average (a + b + c + d + 2) / 4, rounded to nearest.
+pub fn interp4_halfpel(y00: u8, y10: u8, y01: u8, y11: u8) -> u8
+    ensures { result ≡ (y00 + y10 + y01 + y11 + 2) / 4 }
+{
+    (((y00 as u16) + (y10 as u16) + (y01 as u16) + (y11 as u16) + 2) >> 2) as u8
+}
+
+/// Encodes a +128 biased residual: 128 means no change.
+pub fn encode_residual_pixel(curr: u8, ref_px: u8) -> u8
+    ensures { result ≡ specs.clamp_u8 (curr + 128 - ref_px) }
+{
+    clamp_u8((curr as i32) - (ref_px as i32) + 128)
+}
+
+/// Decodes a +128 biased residual against the reference pixel.
+pub fn decode_residual_pixel(ref_px: u8, patch_px: u8) -> u8
+    ensures { result ≡ specs.clamp_u8 (ref_px + patch_px - 128) }
+{
+    clamp_u8((ref_px as i32) + (patch_px as i32) - 128)
+}
+
+/// Writes a 4-byte TileRecord at `out[off..off + 4]`.
+pub fn encode_tile_record(rec: &TileRecord, out: &mut [u8], off: usize)
+    requires { off + 4 ≤ length out.old }
+    requires valid { rec.now.tile_idx < 220 }
+    ensures size { length out.new ≡ length out.old }
+    ensures idx { get_elem? out.new off ≡ Some rec.now.tile_idx }
+{
+    out[off] = rec.tile_idx;
+    out[off + 1] = rec.mv_x_half as u8;
+    out[off + 2] = rec.mv_y_half as u8;
+    out[off + 3] = rec.mode;
+}
+
+/// Reads a 4-byte TileRecord at `buf[off..off + 4]`. Returns None if the bytes
+/// are missing or tile_idx is outside the 220-tile grid.
+pub fn decode_tile_record(buf: &[u8], off: usize) -> Option<TileRecord>
+    ensures { (r : _) → result ≡ Some r → r.tile_idx < 220 }
+    ensures fits { (r : _) → result ≡ Some r → off + 4 ≤ length buf.now }
+{
+    if off > buf.len() || buf.len() - off < 4 {
+        return None;
+    }
+    let idx = buf[off];
+    if idx >= 220 {
+        return None;
+    }
+    Some(TileRecord {
+        tile_idx: idx,
+        mv_x_half: buf[off + 1] as i8,
+        mv_y_half: buf[off + 2] as i8,
+        mode: buf[off + 3],
+    })
+}
+
+/// For Split4x16 tiles, tells whether pixel (px, py) inside the 32x32 tile is in
+/// an active 16x16 quadrant (mask bits: TL, TR, BL, BR). Other modes, and an
+/// empty mask, count every pixel as active.
+pub fn is_quadrant_active(mode: u8, px: u8, py: u8) -> bool
+    requires { px < 32 }
+    requires rows { py < 32 }
+{
+    let base_mode = mode & 0x03;
+    if base_mode != TCOD_MODE_SPLIT_4X16 {
+        return true;
+    }
+    let mask = (mode >> 4) & 0x0F;
+    if mask == 0 {
+        return true;
+    }
+    let q_idx: u8 = (py >> 4) * 2 + (px >> 4);
+    (mask & (1u8 << (q_idx as u64))) != 0
+}

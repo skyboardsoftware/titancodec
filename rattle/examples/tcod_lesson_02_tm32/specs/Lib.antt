@@ -1,0 +1,59 @@
+-- Lesson 2 spec: the 64-byte TM32 container layout, its seek table and CRC32.
+-- Pure mathematics only. This file never depends on proofs/.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌≤◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, foldl
+
+abbrev pub TM32_HEADER_BYTES : ℕ
+TM32_HEADER_BYTES = 64
+
+abbrev pub TM32_SEEK_ENTRY_BYTES : ℕ
+TM32_SEEK_ENTRY_BYTES = 8
+
+pub record Tm32LayoutSpec : Type 0 where
+  pub total_segs : ℕ
+  pub poster_offset : ℕ
+  pub poster_len : ℕ
+  pub ico_offset : ℕ
+  pub ico_len : ℕ
+  pub seg_table_offset : ℕ
+  pub data_start_offset : ℕ
+  pub file_len : ℕ
+
+-- Monotonic, non-overlapping regions, each sum taken over unbounded ℕ so it cannot wrap.
+abbrev pub ValidTm32Layout : Tm32LayoutSpec → Type 0
+ValidTm32Layout m =
+  (TM32_HEADER_BYTES ≤ m.poster_offset)
+  × (m.poster_offset + m.poster_len ≤ m.ico_offset)
+  × (m.ico_offset + m.ico_len ≤ m.seg_table_offset)
+  × (m.seg_table_offset + m.total_segs * TM32_SEEK_ENTRY_BYTES ≤ m.data_start_offset)
+  × (m.data_start_offset ≤ m.file_len)
+
+-- The same layout check as the Rattle function `validate_tm32_layout`.
+abbrev pub valid_layout : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+valid_layout poster_offset poster_len ico_offset ico_len seg_table_offset total_segs data_start_offset file_len =
+  leb 64 poster_offset
+    && leb (poster_offset + poster_len) ico_offset
+    && leb (ico_offset + ico_len) seg_table_offset
+    && leb (seg_table_offset + total_segs * 8) data_start_offset
+    && leb data_start_offset file_len
+
+-- Bitwise IEEE CRC32, reflected polynomial 0xEDB88320, defined bit by bit.
+abbrev pub crc32_bit : ℕ → ℕ
+crc32_bit crc = cond (eqb (crc % 2) 1) (bit_xor (crc / 2) 3988292384) (crc / 2)
+
+abbrev pub crc32_bits : ℕ → ℕ → ℕ
+crc32_bits zero crc = crc
+crc32_bits (suc n) crc = crc32_bits n (crc32_bit crc)
+
+abbrev pub crc32_byte : ℕ → ℕ → ℕ
+crc32_byte crc byte = crc32_bits 8 (bit_xor crc byte)
+
+abbrev pub crc32_ieee : List ℕ → ℕ
+crc32_ieee bytes = bit_xor (foldl crc32_byte 4294967295 bytes) 4294967295
+
+-- CRC32 of the ASCII bytes "123456789", the standard CRC32 check value.
+abbrev pub crc32_of_123456789 : ℕ
+crc32_of_123456789 = 3421780262 -- 0xCBF43926

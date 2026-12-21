@@ -1,0 +1,1 @@
+{"name": "tcod_puzzles_solutions", "src": "src", "mounts": {"std": "../../../../antt/lib"}, "native-extensions": ["nat"]}

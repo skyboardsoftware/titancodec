@@ -1,0 +1,53 @@
+-- Lesson 4 spec: 20x11 tile geometry, Q6.1 half-pel averages and +128 residuals.
+-- Pure mathematics only. This file never depends on proofs/.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.Bool use leb
+from std.Bool use cond
+
+abbrev pub TCOD_FRAME_W : ℕ
+TCOD_FRAME_W = 640
+
+abbrev pub TCOD_FRAME_H : ℕ
+TCOD_FRAME_H = 352
+
+abbrev pub TCOD_TILE_SIZE : ℕ
+TCOD_TILE_SIZE = 32
+
+abbrev pub TCOD_GRID_COLS : ℕ
+TCOD_GRID_COLS = 20
+
+abbrev pub TCOD_GRID_ROWS : ℕ
+TCOD_GRID_ROWS = 11
+
+abbrev pub TCOD_TOTAL_TILES : ℕ
+TCOD_TOTAL_TILES = 220
+
+abbrev pub tile_col : ℕ → ℕ
+tile_col idx = idx % TCOD_GRID_COLS
+
+abbrev pub tile_row : ℕ → ℕ
+tile_row idx = idx / TCOD_GRID_COLS
+
+abbrev pub tile_x0 : ℕ → ℕ
+tile_x0 idx = tile_col idx * TCOD_TILE_SIZE
+
+abbrev pub tile_y0 : ℕ → ℕ
+tile_y0 idx = tile_row idx * TCOD_TILE_SIZE
+
+abbrev pub interp2_spec : ℕ → ℕ → ℕ
+interp2_spec a b = (a + b + 1) / 2
+
+abbrev pub interp4_spec : ℕ → ℕ → ℕ → ℕ → ℕ
+interp4_spec a b c d = (a + b + c + d + 2) / 4
+
+-- Clamp to a byte. ℕ subtraction stops at 0, which matches the lower clamp.
+abbrev pub clamp_u8 : ℕ → ℕ
+clamp_u8 v = cond (leb v 255) v 255
+
+-- Residual encoding works on curr + 128 - ref, which is at least 0 because ref <= 255.
+abbrev pub encode_residual_spec : ℕ → ℕ → ℕ
+encode_residual_spec curr ref_px = clamp_u8 (curr + 128 - ref_px)
+
+abbrev pub decode_residual_spec : ℕ → ℕ → ℕ
+decode_residual_spec ref_px patch = clamp_u8 (ref_px + patch - 128)

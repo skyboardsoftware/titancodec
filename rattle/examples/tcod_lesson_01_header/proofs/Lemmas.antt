@@ -1,0 +1,19 @@
+-- Lesson 1 lemmas: Little-Endian round trips and LOD geometry.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.tcod_lesson_01_header.specs use lod_tier_spec, tile_size_spec, u16_le, u32_le
+from std.Path use ◌≡◌
+
+pub u16_le_roundtrip : (x : ℕ) → x < 65536 → u16_le (x % 256) (x / 256) ≡ x
+u16_le_roundtrip x hx = omega
+
+pub u32_le_roundtrip :
+  (x : ℕ) → x < 4294967296 →
+  u32_le (x % 256) ((x / 256) % 256) ((x / 65536) % 256) ((x / 16777216) % 256) ≡ x
+u32_le_roundtrip x hx = omega
+
+pub lod_tier_bounds : (flags : ℕ) → lod_tier_spec flags ≤ 3
+lod_tier_bounds flags = omega
+
+pub tile_size_bounds : (lod : ℕ) → lod ≤ 3 → (4 ≤ tile_size_spec lod) × (tile_size_spec lod ≤ 32)
+tile_size_bounds lod hlod = grind

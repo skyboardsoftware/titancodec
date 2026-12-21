@@ -1,0 +1,114 @@
+{
+  "name": "TitanCodec (TCOD) knowledge base for the TCOD TitanCodec Learning Kit",
+  "version": "2.1",
+  "owner": "Skyboard Software / Lenn Dolling",
+  "formats": {
+    "TCOD": {"bytes": 16, "magic": "TCOD", "endianness": "little", "lesson": 1},
+    "TM32": {"bytes": 64, "magic": "TM32", "endianness": "little", "crc32": "IEEE over [0..60] at [60..64]", "seek_entry_bytes": 8, "lesson": 2},
+    "TADP": {"bytes": 12, "magic": "TADP", "endianness": "little", "codec": "4-bit IMA-ADPCM, 16 kHz mono", "step_table_len": 89, "lesson": 3},
+    "TileRecord": {"bytes": 4, "grid": "20x11 = 220 tiles of 32x32 in 640x352", "lesson": 4},
+    "TMB1": {"header_bytes": 6, "entry_header_bytes": 10, "max_entries": 48, "lesson": 5},
+    "0xAC": {"header_bytes": 20, "direction": "server to client", "lesson": 5},
+    "0xAD": {"bytes": 8, "direction": "client to server", "lesson": 5}
+  },
+  "golden_vectors": {
+    "lesson1": {
+      "tcod_header_hex": "54434f44311807007800ff1c4c1f0000",
+      "lod_tier": 1,
+      "tile_size": 16
+    },
+    "lesson2": {
+      "tm32_crc32": "0x69FCB375",
+      "crc32_check_123456789": "0xCBF43926"
+    },
+    "lesson3": {
+      "packed": "707f",
+      "decoded": [1002, 1033, 965, 1115],
+      "carry": [1115, 33],
+      "decoder_carry": [1115, 33],
+      "header": "54414450803e803e018ae803",
+      "legacy_read": 81536
+    },
+    "lesson4": {
+      "halfpel_bytes_stay_bytes": true,
+      "residual_roundtrip_exhaustive": true,
+      "tile_record_hex": "dbe01ff3"
+    },
+    "lesson5": {
+      "reel_hash8": 51,
+      "reel_id16": 10319,
+      "tmb1_frame_hex": "544d423101004f28330103001100000054434f445f544553545f5041594c4f4144",
+      "op_ad_hex": "ad02341233054f28",
+      "op_ac_hex": "ac46183307000000780000000807060504030201"
+    }
+  },
+"ecosystem": {
+      "stemmies": {
+        "name": "Stemmies™",
+        "kind": "game",
+        "creator": "Lenn",
+        "steam_url": "https://store.steampowered.com/app/1138880/Stemmies/",
+        "platforms": [
+          "Windows",
+          "Linux"
+        ],
+        "role": "production home of the TCOD codec"
+      },
+      "skyboard_2_engine": {
+        "name": "Skyboard™ 2.0 Engine",
+        "powered_by": "TCOD",
+        "runs_inside": "TitanEngine™",
+        "platforms": [
+          "Windows",
+          "Linux"
+        ],
+        "available_via": "Stemmies™"
+      },
+      "titan_engine": {
+        "name": "TitanEngine™",
+        "contains": "Skyboard™ 2.0 Engine",
+        "platforms": [
+          "Windows",
+          "Linux"
+        ],
+        "available_via": "Stemmies™"
+      },
+      "steam_url": "https://store.steampowered.com/app/1138880/Stemmies/",
+      "platforms": [
+        "Windows",
+        "Linux"
+      ],
+      "learning_platform_year": 2027,
+      "learning_platform_vision": "This kit is the foundation of Lenn's 2027 learning platform: verified systems skills taught on a codec that ships in a real game.",
+      "creator_use_cases": [
+        "author TCOD segments with the right fps, LOD tier and capability flags",
+        "package reels and media as TM32 containers with CRC32 and a seek table",
+        "prepare TADP 4-bit IMA-ADPCM audio that stays continuous across segments",
+        "create 20x11 tile art, half-pel motion and residual content",
+        "deliver multi-LOD media with TMB1 batches and 0xAC / 0xAD frames",
+        "build verified tools that read and write content for Stemmies™ and the Skyboard™ 2.0 Engine inside TitanEngine™"
+      ]
+    },
+  "learning_items": [
+    {"id": "howto", "title": "Read the beginner AnTT how-to", "path": "antt/docs/tcod-howto.md"},
+    {"id": "puzzle-01", "title": "Puzzle 1: 20 * 11 = 220 tiles", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-02", "title": "Puzzle 2: tile index fits in a byte", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-03", "title": "Puzzle 3: LOD 0 is 640x352", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-04", "title": "Puzzle 4: LOD tier <= 3", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-05", "title": "Puzzle 5: u16 LE round trip", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-06", "title": "Puzzle 6: u32 LE round trip", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-07", "title": "Puzzle 7: ADPCM step clamp", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-08", "title": "Puzzle 8: LOD tile sizes 4..32", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-09", "title": "Puzzle 9: 2-tap half-pel stays a byte", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-10", "title": "Puzzle 10: 4-tap half-pel stays a byte", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-11", "title": "Puzzle 11: four bands cover 11 rows", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "puzzle-12", "title": "Puzzle 12: seek entry bounds", "path": "rattle/examples/tcod_puzzles/src/Lib.antt"},
+    {"id": "lesson-1", "title": "Lesson 1: 16-byte TCOD header", "path": "docs/tcod-lessons/lesson-01-tcod-header.md"},
+    {"id": "lesson-2", "title": "Lesson 2: TM32 container, CRC32, seek table", "path": "docs/tcod-lessons/lesson-02-tm32-container.md"},
+    {"id": "lesson-3", "title": "Lesson 3: TADP IMA-ADPCM", "path": "docs/tcod-lessons/lesson-03-tadp-adpcm.md"},
+    {"id": "lesson-4", "title": "Lesson 4: tiles, half-pel, residuals", "path": "docs/tcod-lessons/lesson-04-tiles-halfpel.md"},
+    {"id": "lesson-5", "title": "Lesson 5: LOD, TMB1, 0xAC/0xAD", "path": "docs/tcod-lessons/lesson-05-lod-tmb1-net.md"},
+    {"id": "parity", "title": "Run the Go parity suite", "path": "rattle/examples/tcod_go_parity/"},
+    {"id": "rattle-proofs", "title": "Build and prove the five Rattle crates", "path": "rattle/examples/"}
+  ]
+}

@@ -1,0 +1,24 @@
+-- Lesson 5 lemmas: TMB1 and 0xAC sizes, and entry offsets inside a uniform batch.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.tcod_lesson_05_mux.specs use
+    TMB1_ENTRY_HEADER_BYTES, TMB1_HEADER_BYTES, op_ac_packet_size, tmb1_entry_offset,
+    tmb1_entry_wire_size
+from std.Path use refl, ◌≡◌
+
+pub tmb1_entry_overhead : (p : ℕ) → tmb1_entry_wire_size p ≡ p + 10
+tmb1_entry_overhead p = omega
+
+pub op_ac_overhead : (p : ℕ) → op_ac_packet_size p ≡ p + 20
+op_ac_overhead p = omega
+
+pub tmb1_empty_frame_size : TMB1_HEADER_BYTES ≡ 6
+tmb1_empty_frame_size = refl
+
+-- Entry k of a batch with `count` entries ends at or before the end of the batch.
+pub tmb1_entry_in_batch :
+  (k count payload_len : ℕ) →
+  k < count →
+  tmb1_entry_offset k payload_len + tmb1_entry_wire_size payload_len
+    ≤ TMB1_HEADER_BYTES + count * (TMB1_ENTRY_HEADER_BYTES + payload_len)
+tmb1_entry_in_batch k count payload_len hk = grind

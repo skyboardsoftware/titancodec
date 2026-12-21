@@ -1,0 +1,24 @@
+-- Lesson 3 spec: TADP block sizes and the IMA-ADPCM step index bound.
+-- Pure mathematics only. This file never depends on proofs/.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌
+
+abbrev pub TADP_HEADER_BYTES : ℕ
+TADP_HEADER_BYTES = 12
+
+abbrev pub IMA_STEP_MAX_INDEX : ℕ
+IMA_STEP_MAX_INDEX = 88
+
+abbrev pub IMA_STEP_TABLE_LEN : ℕ
+IMA_STEP_TABLE_LEN = 89
+
+-- Two 4-bit nibbles per byte, the last byte padded when the count is odd.
+abbrev pub packed_nibble_bytes : ℕ → ℕ
+packed_nibble_bytes num_samples = (num_samples + 1) / 2
+
+abbrev pub tadp_total_bytes : ℕ → ℕ
+tadp_total_bytes num_samples = TADP_HEADER_BYTES + packed_nibble_bytes num_samples
+
+-- Byte offset, inside the packed nibble area, that holds sample i.
+abbrev pub nibble_byte_of : ℕ → ℕ
+nibble_byte_of i = i / 2

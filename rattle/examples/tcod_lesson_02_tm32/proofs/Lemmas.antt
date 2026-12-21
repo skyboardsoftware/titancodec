@@ -1,0 +1,25 @@
+-- Lesson 2 lemmas: seek entries stay inside the file, and the poster never overlaps the header.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.tcod_lesson_02_tm32.specs use
+    TM32_SEEK_ENTRY_BYTES, Tm32LayoutSpec, ValidTm32Layout
+
+pub seek_entry_fits_in_file :
+  (m : Tm32LayoutSpec) →
+  ValidTm32Layout m →
+  (seg_idx : ℕ) →
+  seg_idx < m.total_segs →
+  m.seg_table_offset + seg_idx * TM32_SEEK_ENTRY_BYTES + TM32_SEEK_ENTRY_BYTES ≤ m.file_len
+seek_entry_fits_in_file m hm seg_idx hidx = omega
+
+pub poster_never_overlaps_header :
+  (m : Tm32LayoutSpec) →
+  ValidTm32Layout m →
+  (64 ≤ m.poster_offset) × (m.poster_offset + m.poster_len ≤ m.file_len)
+poster_never_overlaps_header m hm = omega
+
+pub seek_table_ends_before_data :
+  (m : Tm32LayoutSpec) →
+  ValidTm32Layout m →
+  m.seg_table_offset + m.total_segs * TM32_SEEK_ENTRY_BYTES ≤ m.file_len
+seek_table_ends_before_data m hm = omega

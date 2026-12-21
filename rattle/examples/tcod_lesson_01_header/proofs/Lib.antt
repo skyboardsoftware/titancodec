@@ -1,0 +1,9 @@
+-- TitanCodec lesson crate proofs.
+-- The default tactic proves the generated goals. Goals it leaves are answered
+-- below, one at a time, following skills/rattle/SKILL.md.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

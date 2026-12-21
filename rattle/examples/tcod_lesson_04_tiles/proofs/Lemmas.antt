@@ -1,0 +1,35 @@
+-- Lesson 4 lemmas: tile pixels stay inside 640x352, half-pel averages stay bytes,
+-- and +128 residuals round-trip exactly when the change is within -128..127.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.tcod_lesson_04_tiles.specs use
+    TCOD_FRAME_H, TCOD_FRAME_W, TCOD_TILE_SIZE, TCOD_TOTAL_TILES, decode_residual_spec,
+    encode_residual_spec, interp2_spec, interp4_spec, tile_x0, tile_y0
+from std.Path use ◌≡◌
+
+pub tile_pixel_in_frame :
+  (idx dx dy : ℕ) →
+  idx < TCOD_TOTAL_TILES →
+  dx < TCOD_TILE_SIZE →
+  dy < TCOD_TILE_SIZE →
+  (tile_x0 idx + dx < TCOD_FRAME_W) × (tile_y0 idx + dy < TCOD_FRAME_H)
+tile_pixel_in_frame idx dx dy hidx hdx hdy = omega
+
+pub interp2_no_overflow : (a b : ℕ) → a ≤ 255 → b ≤ 255 → interp2_spec a b ≤ 255
+interp2_no_overflow a b ha hb = omega
+
+pub interp4_no_overflow :
+  (a b c d : ℕ) →
+  a ≤ 255 → b ≤ 255 → c ≤ 255 → d ≤ 255 →
+  interp4_spec a b c d ≤ 255
+interp4_no_overflow a b c d ha hb hc hd = omega
+
+-- If the reference is at most 128 above the current pixel, and the current pixel is at
+-- most 127 above the reference, decoding the encoded residual gives the current pixel back.
+pub residual_roundtrip :
+  (curr ref_px : ℕ) →
+  curr ≤ 255 → ref_px ≤ 255 →
+  ref_px ≤ curr + 128 →
+  curr ≤ ref_px + 127 →
+  decode_residual_spec ref_px (encode_residual_spec curr ref_px) ≡ curr
+residual_roundtrip curr ref_px hc hr h1 h2 = grind

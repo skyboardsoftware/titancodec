@@ -1,0 +1,29 @@
+-- Lesson 5 spec: TMB1 batch framing and 0xAC / 0xAD wire frame sizes.
+-- Pure mathematics only. This file never depends on proofs/.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+
+abbrev pub TMB1_HEADER_BYTES : ℕ
+TMB1_HEADER_BYTES = 6
+
+abbrev pub TMB1_ENTRY_HEADER_BYTES : ℕ
+TMB1_ENTRY_HEADER_BYTES = 10
+
+abbrev pub OP_CINEMA_STREAM_HDR_BYTES : ℕ
+OP_CINEMA_STREAM_HDR_BYTES = 20
+
+abbrev pub OP_LOD_PHASER_BYTES : ℕ
+OP_LOD_PHASER_BYTES = 8
+
+abbrev pub TMB1_MAX_ENTRIES : ℕ
+TMB1_MAX_ENTRIES = 48
+
+abbrev pub tmb1_entry_wire_size : ℕ → ℕ
+tmb1_entry_wire_size payload_len = TMB1_ENTRY_HEADER_BYTES + payload_len
+
+abbrev pub op_ac_packet_size : ℕ → ℕ
+op_ac_packet_size payload_len = OP_CINEMA_STREAM_HDR_BYTES + payload_len
+
+-- Offset of entry k inside a batch whose entries all carry `payload_len` bytes.
+abbrev pub tmb1_entry_offset : ℕ → ℕ → ℕ
+tmb1_entry_offset k payload_len = TMB1_HEADER_BYTES + k * tmb1_entry_wire_size payload_len

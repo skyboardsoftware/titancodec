@@ -1,0 +1,59 @@
+-- Lesson 1 spec: the 16-byte TCOD v3.1 segment header.
+-- Pure mathematics only. This file never depends on proofs/.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from std.Path use ◌≡◌
+
+abbrev pub TCOD_MAGIC_0 : ℕ
+TCOD_MAGIC_0 = 84 -- 'T'
+
+abbrev pub TCOD_MAGIC_1 : ℕ
+TCOD_MAGIC_1 = 67 -- 'C'
+
+abbrev pub TCOD_MAGIC_2 : ℕ
+TCOD_MAGIC_2 = 79 -- 'O'
+
+abbrev pub TCOD_MAGIC_3 : ℕ
+TCOD_MAGIC_3 = 68 -- 'D'
+
+abbrev pub TCOD_VERSION_V31 : ℕ
+TCOD_VERSION_V31 = 49 -- 0x31
+
+abbrev pub TCOD_HEADER_BYTES : ℕ
+TCOD_HEADER_BYTES = 16
+
+abbrev pub u16_le : ℕ → ℕ → ℕ
+u16_le b0 b1 = b0 + b1 * 256
+
+abbrev pub u32_le : ℕ → ℕ → ℕ → ℕ → ℕ
+u32_le b0 b1 b2 b3 = b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+
+-- Bits 12..13 of the flags word.
+abbrev pub lod_tier_spec : ℕ → ℕ
+lod_tier_spec flags = (flags / 4096) % 4
+
+-- Tile edge in pixels for LOD 0..3: 32 / 2 ^ lod.
+abbrev pub tile_size_spec : ℕ → ℕ
+tile_size_spec lod = 32 / 2 ^ lod
+
+pub record TcodHeaderSpec : Type 0 where
+  version : ℕ
+  fps : ℕ
+  seg_idx : ℕ
+  total_segs : ℕ
+  flags : ℕ
+  adpcm_len : ℕ
+
+-- `bs` maps a byte offset to the byte stored there.
+abbrev pub IsEncodedHeader : (ℕ → ℕ) → TcodHeaderSpec → Type 0
+IsEncodedHeader bs h =
+  (bs 0 ≡ TCOD_MAGIC_0)
+  × (bs 1 ≡ TCOD_MAGIC_1)
+  × (bs 2 ≡ TCOD_MAGIC_2)
+  × (bs 3 ≡ TCOD_MAGIC_3)
+  × (bs 4 ≡ h.version)
+  × (bs 5 ≡ h.fps)
+  × (u16_le (bs 6) (bs 7) ≡ h.seg_idx)
+  × (u16_le (bs 8) (bs 9) ≡ h.total_segs)
+  × (u16_le (bs 10) (bs 11) ≡ h.flags)
+  × (u32_le (bs 12) (bs 13) (bs 14) (bs 15) ≡ h.adpcm_len)

@@ -1,0 +1,192 @@
+//! Lesson 5: reel identity hashes, LOD motion-vector scaling, the "TMB1" batch
+//! muxer and the 0xAC / 0xAD wire frames.
+//!
+//! TMB1 batch: [0..4] "TMB1"  [4..6] count u16 LE, then count entries:
+//!   [+0..2] reel_id u16  [+2] reel_hash u8  [+3] lod_tier u8  [+4..6] seg_idx u16
+//!   [+6..10] payload_len u32  [+10..] payload
+//! 0xAC stream frame, 20-byte header: [0] 0xAC  [1] 0x42 | (lod << 2)  [2] fps
+//!   [3] reel_hash  [4..8] seg_idx u32  [8..12] total_segs u32  [12..20] server_ms u64
+//! 0xAD LOD phaser request, 8 bytes: [0] 0xAD  [1] lod_tier  [2..4] seg_idx u16
+//!   [4] reel_hash  [5] flags  [6..8] reel_id u16
+//!
+//! The hashes wrap on purpose, so they use wrapping_mul and wrapping_add.
+//! All functions are total, allocate nothing, and write caller-owned buffers.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use get_elem? };
+
+pub const OP_CINEMA_STREAM: u8 = 0xAC;
+pub const OP_CINEMA_LOD_PHASER: u8 = 0xAD;
+pub const TMB1_HEADER_BYTES: usize = 6;
+pub const TMB1_ENTRY_HEADER_BYTES: usize = 10;
+pub const OP_AC_HEADER_BYTES: usize = 20;
+pub const OP_AD_BYTES: usize = 8;
+pub const TMB1_MAX_ENTRIES: u16 = 48;
+
+#[derive(Clone, Copy)]
+pub struct LodPhaserRequest {
+    pub lod_tier: u8,
+    pub seg_idx: u16,
+    pub reel_hash: u8,
+    pub flags: u8,
+    pub reel_id: u16,
+}
+
+#[derive(Clone, Copy)]
+pub struct Tmb1EntryHeader {
+    pub reel_id: u16,
+    pub reel_hash: u8,
+    pub lod_tier: u8,
+    pub seg_idx: u16,
+    pub payload_len: u32,
+}
+
+/// 8-bit rolling hash h = (h * 31 + byte) mod 256, with 0 replaced by 1.
+pub fn compute_reel_hash8(stem: &[u8]) -> u8
+    ensures { 1 ≤ result }
+{
+    let mut h: u8 = 0;
+    for &b in stem {
+        h = h.wrapping_mul(31).wrapping_add(b);
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// 16-bit folded FNV-1a id in 1..=65534 (0 and 0xFFFF are replaced by 1).
+pub fn compute_reel_id16(stem: &[u8]) -> u16
+    ensures { 1 ≤ result }
+    ensures high { result ≤ 65534 }
+{
+    let mut h: u32 = 2166136261;
+    for &b in stem {
+        h ^= b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    let id = ((h ^ (h >> 16)) & 0xFFFF) as u16;
+    if id == 0 || id == 0xFFFF { 1 } else { id }
+}
+
+/// Scales a signed Q6.1 motion vector down by `lod_tier` (arithmetic shift).
+pub fn scale_mv_for_lod(mv: i8, lod_tier: u8) -> i8
+    requires { lod_tier ≤ 3 }
+{
+    mv >> (lod_tier as u64)
+}
+
+/// Writes the 8-byte 0xAD LOD phaser request.
+pub fn encode_lod_phaser_0xad(req: &LodPhaserRequest, out: &mut [u8])
+    requires { 8 ≤ length out.old }
+    requires lod { req.now.lod_tier ≤ 3 }
+    ensures size { length out.new ≡ length out.old }
+    ensures op { get_elem? out.new 0 ≡ Some 173 }
+{
+    out[0] = OP_CINEMA_LOD_PHASER;
+    out[1] = req.lod_tier & 0x03;
+    out[2] = (req.seg_idx & 0xFF) as u8;
+    out[3] = (req.seg_idx >> 8) as u8;
+    out[4] = req.reel_hash;
+    out[5] = req.flags;
+    out[6] = (req.reel_id & 0xFF) as u8;
+    out[7] = (req.reel_id >> 8) as u8;
+}
+
+/// Reads an 8-byte 0xAD LOD phaser request. None if short or wrong opcode.
+pub fn decode_lod_phaser_0xad(buf: &[u8]) -> Option<LodPhaserRequest>
+    ensures { (r : _) → result ≡ Some r → r.lod_tier ≤ 3 }
+    ensures len { (r : _) → result ≡ Some r → 8 ≤ length buf.now }
+{
+    if buf.len() < OP_AD_BYTES || buf[0] != OP_CINEMA_LOD_PHASER {
+        return None;
+    }
+    Some(LodPhaserRequest {
+        lod_tier: buf[1] & 0x03,
+        seg_idx: (buf[2] as u16) | ((buf[3] as u16) << 8),
+        reel_hash: buf[4],
+        flags: buf[5],
+        reel_id: (buf[6] as u16) | ((buf[7] as u16) << 8),
+    })
+}
+
+/// Writes the 6-byte TMB1 batch header with `count` entries.
+pub fn write_tmb1_header(count: u16, out: &mut [u8])
+    requires { 6 ≤ length out.old }
+    ensures size { length out.new ≡ length out.old }
+    ensures magic { get_elem? out.new 0 ≡ Some 84 }
+{
+    out[0] = 0x54; // 'T'
+    out[1] = 0x4D; // 'M'
+    out[2] = 0x42; // 'B'
+    out[3] = 0x31; // '1'
+    out[4] = (count & 0xFF) as u8;
+    out[5] = (count >> 8) as u8;
+}
+
+/// Writes one TMB1 entry (10-byte header plus payload) at `out[off..]`, and
+/// returns the offset just past it.
+pub fn append_tmb1_entry(
+    entry: &Tmb1EntryHeader,
+    payload: &[u8],
+    out: &mut [u8],
+    off: usize,
+) -> usize
+    requires { entry.now.payload_len ≡ length payload.now }
+    requires fits { off + 10 + length payload.now ≤ length out.old }
+    ensures { result ≡ off + 10 + length payload.now }
+    ensures size { length out.new ≡ length out.old }
+{
+    out[off] = (entry.reel_id & 0xFF) as u8;
+    out[off + 1] = (entry.reel_id >> 8) as u8;
+    out[off + 2] = entry.reel_hash;
+    out[off + 3] = entry.lod_tier & 0x03;
+    out[off + 4] = (entry.seg_idx & 0xFF) as u8;
+    out[off + 5] = (entry.seg_idx >> 8) as u8;
+    out[off + 6] = (entry.payload_len & 0xFF) as u8;
+    out[off + 7] = ((entry.payload_len >> 8) & 0xFF) as u8;
+    out[off + 8] = ((entry.payload_len >> 16) & 0xFF) as u8;
+    out[off + 9] = ((entry.payload_len >> 24) & 0xFF) as u8;
+    let mut i: usize = 0;
+    while i < payload.len() {
+        out[off + 10 + i] = payload[i];
+        i += 1;
+    }
+    off + 10 + payload.len()
+}
+
+/// Writes the 20-byte 0xAC stream frame header at the start of `out`.
+pub fn write_op_ac_header(
+    lod_tier: u8,
+    fps: u8,
+    reel_hash: u8,
+    seg_idx: u32,
+    total_segs: u32,
+    timestamp_ms: u64,
+    out: &mut [u8],
+)
+    requires { 20 ≤ length out.old }
+    requires lod { lod_tier ≤ 3 }
+    ensures size { length out.new ≡ length out.old }
+    ensures op { get_elem? out.new 0 ≡ Some 172 }
+{
+    out[0] = OP_CINEMA_STREAM;
+    out[1] = 0x42 | ((lod_tier & 0x03) << 2);
+    out[2] = fps;
+    out[3] = reel_hash;
+    out[4] = (seg_idx & 0xFF) as u8;
+    out[5] = ((seg_idx >> 8) & 0xFF) as u8;
+    out[6] = ((seg_idx >> 16) & 0xFF) as u8;
+    out[7] = ((seg_idx >> 24) & 0xFF) as u8;
+    out[8] = (total_segs & 0xFF) as u8;
+    out[9] = ((total_segs >> 8) & 0xFF) as u8;
+    out[10] = ((total_segs >> 16) & 0xFF) as u8;
+    out[11] = ((total_segs >> 24) & 0xFF) as u8;
+    out[12] = (timestamp_ms & 0xFF) as u8;
+    out[13] = ((timestamp_ms >> 8) & 0xFF) as u8;
+    out[14] = ((timestamp_ms >> 16) & 0xFF) as u8;
+    out[15] = ((timestamp_ms >> 24) & 0xFF) as u8;
+    out[16] = ((timestamp_ms >> 32) & 0xFF) as u8;
+    out[17] = ((timestamp_ms >> 40) & 0xFF) as u8;
+    out[18] = ((timestamp_ms >> 48) & 0xFF) as u8;
+    out[19] = ((timestamp_ms >> 56) & 0xFF) as u8;
+}

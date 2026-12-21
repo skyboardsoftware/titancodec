@@ -1,0 +1,24 @@
+-- Lesson 3 lemmas: step table index safety, nibble byte bounds and block sizes.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.tcod_lesson_03_adpcm.specs use
+    IMA_STEP_MAX_INDEX, IMA_STEP_TABLE_LEN, nibble_byte_of, packed_nibble_bytes, tadp_total_bytes
+from std.Path use refl, ◌≡◌
+
+pub step_index_in_bounds : (idx : ℕ) → idx ≤ IMA_STEP_MAX_INDEX → idx < IMA_STEP_TABLE_LEN
+step_index_in_bounds idx hidx = omega
+
+-- Sample i < num_samples lives in byte i / 2, which is inside the packed nibble area.
+pub nibble_byte_in_bounds :
+  (i num_samples : ℕ) →
+  i < num_samples →
+  nibble_byte_of i < packed_nibble_bytes num_samples
+nibble_byte_in_bounds i num_samples hi = omega
+
+-- One second at 16 kHz mono is 12 header bytes plus 8000 nibble bytes.
+pub one_second_16khz_bytes : tadp_total_bytes 16000 ≡ 8012
+one_second_16khz_bytes = refl
+
+pub packed_bytes_monotone :
+  (a b : ℕ) → a ≤ b → packed_nibble_bytes a ≤ packed_nibble_bytes b
+packed_bytes_monotone a b hab = omega
