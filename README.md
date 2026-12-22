@@ -30,7 +30,7 @@ Requires Python 3.9+ and Go 1.22+. Nothing else.
 
 ```powershell
 git clone https://github.com/skyboardsoftware/titancodec.git
-Set-Location tcod-learning-kit
+Set-Location titancodec
 python tools\tcod\tcod_kit.py verify
 python tools\tcod\tcod_kit.py check
 ```
@@ -139,11 +139,16 @@ tools/
 
 ## Solve the AnTT puzzles
 
-The AnTT standard library is vendored in `antt/lib/`, so the puzzles check without cloning anything else. Build the `antt` checker from [skyboardsoftware/rattled](https://github.com/skyboardsoftware/rattled) (`cd antt && cargo build --release -p antt`), put it on your PATH or set `ANTT` to its path, then:
+The AnTT standard library is vendored in `antt/lib/`, so the puzzles check without cloning anything else. Build `antt` and the Aeneas-verified `antt-core` slow kernel from [skyboardsoftware/rattled](https://github.com/skyboardsoftware/rattled) (`cd antt && cargo build --release -p antt -p antt-core`), put them on your PATH or set `ANTT`, then run from the repo root:
 
 ```sh
-cd rattle/examples/tcod_puzzles
-antt check --allow-holes src/Lib.antt
+# 1. Check all 12 puzzles (prints clues for ?p1 .. ?p12)
+antt check --allow-holes rattle/examples/tcod_puzzles/src/Lib.antt
+
+# 2. Verify all 27 solved declarations (0.16 s) and recheck with the proved slow kernel (0 axioms)
+export ANTT_CACHE_DIR=$(mktemp -d)
+antt check rattle/examples/tcod_puzzles/solutions/src
+antt-core --kernel proved --allow-native-ext nat "$ANTT_CACHE_DIR"
 ```
 
 AnTT builds on x86-64 Linux or WSL2. On Windows without WSL2 you can still read the puzzles and write answers in VS Code.
