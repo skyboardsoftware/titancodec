@@ -12,7 +12,7 @@ Prove things about real bytes with **AnTT**, write total, zero-allocation codec 
 
 ## Why TCOD: it ships in a real game
 
-TCOD is not a toy format invented for a tutorial. It is the codec used inside **Stemmies™**, Lenn's game for **Windows and Linux** on Steam:
+TCOD is not a toy format invented for a tutorial. It is the codec used inside **Stemmies™**, my game for **Windows and Linux** on Steam:
 
 ### [Get Stemmies™ on Steam](https://store.steampowered.com/app/1138880/Stemmies/)
 
