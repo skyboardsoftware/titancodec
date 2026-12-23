@@ -1,5 +1,13 @@
 # TCOD TitanCodec Learning Kit
 
+## Companion Handbook: *RATTLED* (First Edition)
+
+Want the full 172-page engineering walkthrough behind this repository? ***RATTLED: Verified Systems Programming with Rattle, AnTT, and TitanCodec*** covers all 5 TCOD wire-format crates, the TADP byte-8 overlap postmortem, all 12 AnTT proof puzzles (`?p1`..`?p12`), zero-allocation Go parity (`0 B/op`, `0 allocs/op`), and 4 upstream `rattled` case studies (`chunks`, `rounding`, `exprc`, `zlib`, and `ray_tracer`).
+
+* **Free 30-Page Sample + Full PDF & EPUB 3.3:** [leanpub.com/rattled](https://leanpub.com/rattled)
+* **Amazon & Google Play Editions:** Kindle, Trade Paperback (ISBN `9798156200528`), and Google Play Books *(rolling out now)*
+* **Open-Source Code:** Every crate, spec, proof puzzle, Go parity benchmark, and verification script in this repo is free under Apache-2.0.
+
 **Learn formally verified systems and codec engineering by building TCOD (TitanCodec), the production codec inside Stemmies™.**
 
 Prove things about real bytes with **AnTT**, write total, zero-allocation codec code in **Rattle**, and check every wire format against a standard-library **Go** parity suite that runs on Windows, Linux and macOS. You can start in 30 seconds with just Python and Go. No compiler bootstrap required.
